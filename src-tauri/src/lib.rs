@@ -611,6 +611,17 @@ pub fn run() {
 
             // Overlay: click-through (never steals focus) + sized/frosted per shape.
             if let Some(overlay) = app.get_webview_window("overlay") {
+                // On Linux/GTK, set_ignore_cursor_events panics if the window has
+                // never been realized (its GDK window is None). The overlay starts
+                // hidden, so briefly show it to realize the GDK window, then hide it
+                // again. macOS/Windows realize lazily and don't need this.
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = overlay.show();
+                    let _ = overlay.set_ignore_cursor_events(true);
+                    let _ = overlay.hide();
+                }
+                #[cfg(not(target_os = "linux"))]
                 let _ = overlay.set_ignore_cursor_events(true);
             }
             configure_overlay(app.handle(), &cfg.overlay_shape);
