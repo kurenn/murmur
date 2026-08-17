@@ -103,6 +103,7 @@ impl WhisperEngine {
         model_id: &str,
         audio_16k: &[f32],
         language: Option<&str>,
+        dictionary: &[String],
         use_gpu: bool,
     ) -> Result<String, String> {
         if audio_16k.len() < 16000 / 4 {
@@ -143,6 +144,14 @@ impl WhisperEngine {
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
 
+        // Bias the decoder toward the user's own vocabulary. Whisper weights
+        // tokens seen in the initial prompt more heavily, which is the same
+        // mechanism the OpenAI API exposes as `prompt` for domain terms.
+        let vocab = build_initial_prompt(dictionary);
+        if !vocab.is_empty() {
+            params.set_initial_prompt(&vocab);
+        }
+
         let mut state = ctx.create_state().map_err(|e| format!("create state: {e}"))?;
         state
             .full(params, audio_16k)
@@ -165,6 +174,40 @@ impl Default for WhisperEngine {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Render the user's dictionary into a Whisper initial prompt.
+///
+/// Whisper caps the prompt at `n_text_ctx / 2` (224 tokens) and truncates
+/// wherever it lands, so this budgets conservatively by characters and drops
+/// the overflow instead — predictable, and it never cuts mid-term. Terms are
+/// comma-separated so the model reads a list rather than a sentence to
+/// continue.
+///
+/// Also strips interior NUL bytes: `FullParams::set_initial_prompt` builds a
+/// `CString` and **panics** on one, and this string comes straight from a
+/// user-editable settings field.
+fn build_initial_prompt(dictionary: &[String]) -> String {
+    // ~4 chars/token is a safe approximation for names; stays well under 224.
+    const MAX_CHARS: usize = 600;
+
+    let mut out = String::new();
+    for term in dictionary {
+        let term = term.replace('\0', "");
+        let term = term.trim();
+        if term.is_empty() {
+            continue;
+        }
+        let sep = if out.is_empty() { 0 } else { 2 };
+        if out.len() + sep + term.len() > MAX_CHARS {
+            break;
+        }
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(term);
+    }
+    out
 }
 
 /// Box-filter decimation to 16kHz mono. Used as the fallback when rubato is
@@ -427,5 +470,36 @@ mod tests {
         assert!(!d.enabled);
         assert_eq!(d.model, "whisper-1");
         assert!(d.api_key.is_empty());
+    }
+
+    #[test]
+    fn empty_dictionary_yields_no_prompt() {
+        assert!(build_initial_prompt(&[]).is_empty());
+        // Whitespace-only entries must not produce a stray ", " prompt.
+        assert!(build_initial_prompt(&["   ".into(), "".into()]).is_empty());
+    }
+
+    #[test]
+    fn dictionary_is_comma_separated_and_trimmed() {
+        let d = vec!["Metis".into(), "  Omarchy  ".into(), "HyperFrames".into()];
+        assert_eq!(build_initial_prompt(&d), "Metis, Omarchy, HyperFrames");
+    }
+
+    #[test]
+    fn dictionary_drops_overflow_instead_of_cutting_mid_term() {
+        let long: String = "x".repeat(400);
+        let d = vec![long.clone(), long.clone(), "Metis".into()];
+        let out = build_initial_prompt(&d);
+        // First fits; second would exceed the budget, so everything from there
+        // on is dropped rather than truncated part-way through a term.
+        assert_eq!(out, long);
+    }
+
+    #[test]
+    fn dictionary_strips_nul_bytes() {
+        // set_initial_prompt panics on an interior NUL, and this text comes
+        // from a user-editable settings field.
+        let d = vec!["Me\0tis".into()];
+        assert_eq!(build_initial_prompt(&d), "Metis");
     }
 }

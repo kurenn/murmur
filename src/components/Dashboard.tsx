@@ -1292,6 +1292,43 @@ function Settings() {
             </div>
           </Card>
 
+          <Card title="Dictionary" icon="search">
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <span style={{ fontSize: 11.5, color: "var(--ink-soft)" }}>
+                Words Murmur should expect — names, products, jargon. One per line.
+              </span>
+              <textarea
+                defaultValue={cfg.dictionary.join("\n")}
+                onBlur={(e) =>
+                  save({
+                    dictionary: e.target.value
+                      .split("\n")
+                      .map((w) => w.trim())
+                      .filter(Boolean),
+                  })
+                }
+                rows={5}
+                spellCheck={false}
+                placeholder={"Metis\nOmarchy\nHyperFrames"}
+                style={{
+                  fontSize: 12,
+                  fontFamily: "var(--font-ui)",
+                  lineHeight: 1.6,
+                  padding: "9px 11px",
+                  borderRadius: 10,
+                  border: "0.5px solid var(--line)",
+                  background: "var(--surface-2)",
+                  color: "var(--ink)",
+                  resize: "vertical",
+                }}
+              />
+              <span style={{ fontSize: 11.5, color: "var(--ink-faint)" }}>
+                Whisper caps this hint at ~224 tokens, so keep it to the terms
+                that actually get misheard. Extra terms are ignored.
+              </span>
+            </div>
+          </Card>
+
           <Card title="Appearance" icon="sparkle">
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
               <span style={{ fontSize: 12, color: "var(--ink-soft)", flex: 1 }}>Theme</span>

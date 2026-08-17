@@ -61,6 +61,10 @@ pub struct Config {
     pub auto_detect_language: bool,
     pub language: String,
     pub mic_device: String,
+    /// User-supplied vocabulary — names, jargon, product names — used to bias
+    /// the decoder toward spellings it would otherwise get wrong. Empty by
+    /// default, which preserves the previous behaviour exactly.
+    pub dictionary: Vec<String>,
     pub polish: PolishSettings,
     /// Remote Whisper server (off by default → fully local transcription).
     pub transcribe: RemoteTranscribe,
@@ -81,6 +85,7 @@ impl Default for Config {
             auto_detect_language: true,
             language: "English".into(),
             mic_device: "default".into(),
+            dictionary: Vec::new(),
             polish: PolishSettings::default(),
             transcribe: RemoteTranscribe::default(),
             theme: ThemePrefs::default(),
