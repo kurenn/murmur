@@ -143,6 +143,24 @@ impl WhisperEngine {
         params.set_print_realtime(false);
         params.set_print_timestamps(false);
 
+        // ── anti-repetition guards ───────────────────────────────────────────
+        // Dictation is one-shot: there is no prior utterance that the next
+        // window legitimately needs. Leaving `no_context` at its default of
+        // false primes each 30s window with the text decoded from the previous
+        // one, which is the classic Whisper repetition attractor — a phrase
+        // that repeats once enters the decoder context, which makes repeating
+        // it more likely, which puts more copies in the context. It compounds
+        // across window boundaries, so only longer takes collapse.
+        params.set_no_context(true);
+
+        // Temperature-fallback guards. These match the whisper-rs defaults;
+        // setting them explicitly documents the intent and gives one place to
+        // tune if degenerate output is still observed.
+        params.set_temperature(0.0);
+        params.set_temperature_inc(0.2);
+        params.set_entropy_thold(2.4);
+        params.set_logprob_thold(-1.0);
+
         let mut state = ctx.create_state().map_err(|e| format!("create state: {e}"))?;
         state
             .full(params, audio_16k)
