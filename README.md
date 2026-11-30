@@ -32,7 +32,7 @@ transcribed locally with [Whisper](https://github.com/openai/whisper), polished 
 
 Murmur is a tiny menu-bar app that turns speech into text anywhere you can type.
 
-- 🎙️ **Hold-to-talk, anywhere** — press and hold **⌥ Space** in any app, speak, release. The text appears at your cursor.
+- 🎙️ **Hold-to-talk, anywhere** — press and hold **fn (Globe)** on macOS (**Alt+Space** on Windows/Linux) in any app, speak, release. The text appears at your cursor.
 - 🧠 **Transcribed locally with Whisper** — runs on your CPU or GPU (Metal on macOS). No audio ever leaves your machine.
 - ✨ **Polished by AI** — a cleanup pass strips filler words, fixes punctuation and capitalization, and formats the result.
 - 🔒 **Private by design** — no account, no sync, no telemetry, no cloud. Download, grant mic access, and talk.
@@ -46,7 +46,7 @@ Murmur is a tiny menu-bar app that turns speech into text anywhere you can type.
 ```
    you speak              whisper                ai polish              inserted
    ─────────  ───▶  ──────────────────  ───▶  ───────────────  ───▶  ────────────
-   hold ⌥ Space      transcribe on-device      filler & grammar      at your cursor
+   hold fn/Alt+Space transcribe on-device      filler & grammar      at your cursor
                                                                     ┊
                           ✗ the cloud — never touched ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘
 ```

@@ -8,7 +8,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { Icons } from "../design-system/icons";
 import { Waveform } from "../design-system/primitives";
-import { isTauri } from "../state/config";
+import { CONFIG_DEFAULTS, isMacPlatform, isTauri, triggerLabel } from "../state/config";
 import { TrafficLights } from "./Dashboard";
 
 interface ModelOption {
@@ -63,6 +63,8 @@ function DoneBadge({ label }: { label: string }) {
 export function Onboarding({ initialName, onDone }: { initialName: string; onDone: (name: string, model: string) => void | Promise<void> }) {
   const [step, setStep] = useState(0);
   const [name, setName] = useState(initialName);
+  // Onboarding never changes the trigger, so the defaults decide what we tell the user.
+  const trigger = triggerLabel(CONFIG_DEFAULTS);
 
   // Step 2 state
   const [model, setModel] = useState("base");
@@ -307,25 +309,27 @@ export function Onboarding({ initialName, onDone }: { initialName: string; onDon
                 )}
               </div>
 
-              {/* input monitoring (fn-key trigger) */}
-              <div style={{ display: "flex", alignItems: "center", gap: 12, background: "var(--surface)", border: "0.5px solid var(--line)", borderRadius: "var(--radius)", padding: 16, marginTop: 12 }}>
-                <span style={{ width: 32, height: 32, flex: "0 0 auto", borderRadius: "50%", background: "var(--accent-soft)", color: "var(--accent)", display: "grid", placeItems: "center" }}>{Icons.keyboard({ size: 16 })}</span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)" }}>fn key trigger</div>
-                  <div style={{ fontSize: 12.5, color: "var(--ink-faint)" }}>
-                    {inputMonOk
-                      ? "Done — hold the fn (Globe) key in any app to dictate."
-                      : imRequested
-                        ? "Enable Murmur under Input Monitoring — it activates when you finish setup."
-                        : "Grant Input Monitoring so the fn key works in every app."}
+              {/* input monitoring (fn-key trigger) — macOS only */}
+              {isMacPlatform() && (
+                <div style={{ display: "flex", alignItems: "center", gap: 12, background: "var(--surface)", border: "0.5px solid var(--line)", borderRadius: "var(--radius)", padding: 16, marginTop: 12 }}>
+                  <span style={{ width: 32, height: 32, flex: "0 0 auto", borderRadius: "50%", background: "var(--accent-soft)", color: "var(--accent)", display: "grid", placeItems: "center" }}>{Icons.keyboard({ size: 16 })}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)" }}>fn key trigger</div>
+                    <div style={{ fontSize: 12.5, color: "var(--ink-faint)" }}>
+                      {inputMonOk
+                        ? "Done — hold the fn (Globe) key in any app to dictate."
+                        : imRequested
+                          ? "Enable Murmur under Input Monitoring — it activates when you finish setup."
+                          : "Grant Input Monitoring so the fn key works in every app."}
+                    </div>
                   </div>
+                  {inputMonOk ? (
+                    <DoneBadge label="Granted" />
+                  ) : (
+                    <button onClick={grantInputMon} style={enableBtn}>{imRequested ? "Reopen Settings" : "Enable"}</button>
+                  )}
                 </div>
-                {inputMonOk ? (
-                  <DoneBadge label="Granted" />
-                ) : (
-                  <button onClick={grantInputMon} style={enableBtn}>{imRequested ? "Reopen Settings" : "Enable"}</button>
-                )}
-              </div>
+              )}
 
               <div style={{ display: "flex", alignItems: "center", marginTop: 24 }}>
                 <button onClick={() => setStep(0)} style={{ border: "none", background: "transparent", color: "var(--ink-faint)", cursor: "pointer", fontFamily: "var(--font-ui)", fontSize: 13, padding: "8px 4px" }}>← Back</button>
@@ -351,8 +355,15 @@ export function Onboarding({ initialName, onDone }: { initialName: string; onDon
                 You’re all set{firstName ? `, ${firstName}` : ""}!
               </h1>
               <p style={{ margin: "10px 0 28px", fontSize: 14, color: "var(--ink-faint)", lineHeight: 1.55, maxWidth: 340 }}>
-                Hold{" "}
-                <b style={{ color: "var(--ink-soft)", fontWeight: 600 }}>⌥ Space</b>{" "}
+                {trigger === "fn" ? (
+                  <>
+                    Hold the <b style={{ color: "var(--ink-soft)", fontWeight: 600 }}>fn</b> (Globe) key
+                  </>
+                ) : (
+                  <>
+                    Hold <b style={{ color: "var(--ink-soft)", fontWeight: 600 }}>{trigger}</b>
+                  </>
+                )}{" "}
                 anywhere — in any app — and start talking. Murmur transcribes it and types it at your cursor.
               </p>
               <button onClick={finish} style={btnPrimary()}>Start dictating</button>
