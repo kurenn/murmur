@@ -63,6 +63,25 @@ describe("Onboarding flow", () => {
     }
   });
 
+  it("opens microphone settings when access is denied", async () => {
+    const user = userEvent.setup();
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "microphone_status") return "denied";
+      if (cmd === "microphone_trusted") return false;
+      if (cmd === "model_downloaded" || cmd === "accessibility_trusted") return true;
+      return undefined;
+    });
+    render(<Onboarding initialName="" onDone={vi.fn()} />);
+    await user.type(screen.getByPlaceholderText("Your name"), "Ada");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+
+    const button = await screen.findByRole("button", { name: "Open Settings" });
+    expect(screen.getByText("Microphone access is off. Turn on Murmur in System Settings → Privacy & Security → Microphone.")).toBeInTheDocument();
+    expect(screen.queryByText("Enabled")).not.toBeInTheDocument();
+    await user.click(button);
+    expect(invoke).toHaveBeenCalledWith("open_microphone_settings");
+  });
+
   it("disables Continue on step 1 until a name is entered", async () => {
     mockBackend();
     render(<Onboarding initialName="" onDone={vi.fn()} />);

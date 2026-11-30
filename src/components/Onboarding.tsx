@@ -75,6 +75,8 @@ export function Onboarding({ initialName, onDone }: { initialName: string; onDon
   const [imRequested, setImRequested] = useState(false);
   const [accessRequested, setAccessRequested] = useState(false);
   const [micDone, setMicDone] = useState(false);
+  const [micStatus, setMicStatus] = useState<unknown>(undefined);
+  const micAccessOff = micStatus === "denied" || micStatus === "restricted";
 
   // Reflect real download/permission state on the setup step. Note: Accessibility
   // and Input Monitoring grants are NOT visible to this running process — macOS
@@ -90,6 +92,7 @@ export function Onboarding({ initialName, onDone }: { initialName: string; onDon
       setAccessOk(await invoke<boolean>("accessibility_trusted"));
       setInputMonOk(await invoke<boolean>("input_monitoring_trusted"));
       setMicDone(await invoke<boolean>("microphone_trusted"));
+      setMicStatus(await invoke<unknown>("microphone_status"));
     };
     refresh().catch(() => {});
     // The webview's window "focus" event is unreliable for app-level switches
@@ -135,6 +138,11 @@ export function Onboarding({ initialName, onDone }: { initialName: string; onDon
     const { invoke } = await import("@tauri-apps/api/core");
     // Shows the macOS prompt once; the poll above flips the row to "Granted".
     await invoke("request_microphone").catch(() => {});
+  };
+
+  const openMicSettings = async () => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("open_microphone_settings").catch(() => {});
   };
 
   const grantAccess = async () => {
@@ -274,9 +282,11 @@ export function Onboarding({ initialName, onDone }: { initialName: string; onDon
                 <span style={{ width: 32, height: 32, flex: "0 0 auto", borderRadius: "50%", background: "var(--accent-soft)", color: "var(--accent)", display: "grid", placeItems: "center" }}>{Icons.mic({ size: 16 })}</span>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ fontSize: 14, fontWeight: 600, color: "var(--ink)" }}>Microphone</div>
-                  <div style={{ fontSize: 12.5, color: "var(--ink-faint)" }}>Let Murmur hear you to transcribe speech.</div>
+                  <div style={{ fontSize: 12.5, color: "var(--ink-faint)" }}>
+                    {micAccessOff ? "Microphone access is off. Turn on Murmur in System Settings → Privacy & Security → Microphone." : "Let Murmur hear you to transcribe speech."}
+                  </div>
                 </div>
-                {micDone ? <DoneBadge label="Enabled" /> : <button onClick={requestMic} style={enableBtn}>Enable</button>}
+                {micAccessOff ? <button onClick={openMicSettings} style={enableBtn}>Open Settings</button> : micDone ? <DoneBadge label="Enabled" /> : <button onClick={requestMic} style={enableBtn}>Enable</button>}
               </div>
 
               {/* accessibility */}

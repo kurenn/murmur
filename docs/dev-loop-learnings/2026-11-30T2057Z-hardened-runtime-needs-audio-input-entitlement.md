@@ -1,0 +1,7 @@
+### 2026-11-30 — Hardened runtime without the audio-input entitlement silently blocks the mic prompt
+
+**Context:** Two independent signals. (1) Issue #12, on v0.1.13: the macOS TCC log reads "kTCCServiceMicrophone requires entitlement com.apple.security.device.audio-input but it is missing", and no prompt is ever shown. (2) Parsing the code signature of the published v0.1.13 `Murmur_universal.app.tar.gz` binary shows CodeDirectory flags `adhoc,runtime` on both arm64 and x86_64 slices, with no entitlements blob. Commit dfbcb46 added `signingIdentity: "-"`, which turned on Tauri's default `hardenedRuntime: true`.
+**Tags:** macos, microphone, tcc, hardened runtime, entitlements, codesign, signing, permission prompt, ad-hoc
+**Affected paths:** src-tauri/tauri.conf.json, src-tauri/Info.plist, src-tauri/src/mic.rs
+**Learning:** Under the hardened runtime, `NSMicrophoneUsageDescription` alone is not enough. Without the `com.apple.security.device.audio-input` entitlement, TCC denies microphone access and never shows the prompt, and `requestAccessForMediaType:` fails silently. Linker-signed or non-runtime builds don't hit this, so dev builds mask it.
+**How to apply:** Any change to `bundle.macOS` signing must ship an entitlements plist with `com.apple.security.device.audio-input` (wired through `bundle.macOS.entitlements`). Verify the release artifact itself: check its entitlements with `codesign -d --entitlements - Murmur.app` on a Mac, then do a fresh-install prompt test.
