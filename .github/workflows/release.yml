@@ -107,6 +107,26 @@ jobs:
           prerelease: false
           args: ${{ matrix.args }}
 
+      - name: Verify macOS signature + mic entitlement
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/Murmur.app
+          if [ ! -e "$app" ]; then
+            echo "::error::Expected app bundle not found at $app"
+            exit 1
+          fi
+          # The hardened runtime makes macOS TCC refuse mic access (and skip the
+          # prompt) unless the binary carries audio-input — fail the build if lost.
+          codesign --verify --deep --strict "$app"
+          codesign -d --entitlements - --xml "$app" > entitlements.xml
+          cat entitlements.xml
+          if ! grep -q 'com.apple.security.device.audio-input' entitlements.xml; then
+            echo "::error::$app is missing the com.apple.security.device.audio-input entitlement"
+            exit 1
+          fi
+
       - name: Upload bundles as build artifacts
         if: always()
         uses: actions/upload-artifact@v4
