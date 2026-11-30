@@ -42,6 +42,27 @@ describe("Onboarding flow", () => {
     expect(onDone).toHaveBeenCalledWith("Ada", "large-v3");
   });
 
+  it("hides the fn key trigger row off macOS", async () => {
+    const spy = vi
+      .spyOn(navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36");
+    try {
+      const user = userEvent.setup();
+      vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+        if (cmd === "model_downloaded" || cmd === "accessibility_trusted" || cmd === "input_monitoring_trusted") return true;
+        return undefined;
+      });
+      render(<Onboarding initialName="" onDone={vi.fn()} />);
+      await user.type(screen.getByPlaceholderText("Your name"), "Ada");
+      await user.click(screen.getByRole("button", { name: "Continue" }));
+      expect(await screen.findByText("Tiny")).toBeInTheDocument();
+      await screen.findByText("Ready");
+      expect(screen.queryByText("fn key trigger")).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("disables Continue on step 1 until a name is entered", async () => {
     mockBackend();
     render(<Onboarding initialName="" onDone={vi.fn()} />);
