@@ -140,7 +140,7 @@ fn stop_dictation(app: &AppHandle) {
         // down, bad URL) falls back to local so dictation still works offline.
         let transcribed = if remote.enabled {
             match tauri::async_runtime::block_on(transcribe::transcribe_remote(
-                &remote, &audio_16k, lang.as_deref(),
+                &remote, &audio_16k, lang.as_deref(), &dictionary,
             )) {
                 Ok(t) => Ok(t),
                 Err(e) => {

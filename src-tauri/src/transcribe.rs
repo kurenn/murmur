@@ -365,10 +365,13 @@ fn encode_wav_16k_mono(samples: &[f32]) -> Vec<u8> {
 
 /// Upload audio to the configured remote Whisper server and return the transcript.
 /// `language` is an optional ISO code / name; None lets the server auto-detect.
+/// `dictionary` is sent as the OpenAI-style `prompt` field so the remote decode
+/// gets the same vocabulary bias as the local one.
 pub async fn transcribe_remote(
     s: &RemoteTranscribe,
     audio_16k: &[f32],
     language: Option<&str>,
+    dictionary: &[String],
 ) -> Result<String, String> {
     if audio_16k.len() < 16000 / 4 {
         return Ok(String::new()); // < ~0.25s, nothing meaningful to transcribe
@@ -390,6 +393,10 @@ pub async fn transcribe_remote(
         .text("response_format", "json");
     if let Some(lang) = language {
         form = form.text("language", lang.to_string());
+    }
+    let prompt = build_initial_prompt(dictionary);
+    if !prompt.is_empty() {
+        form = form.text("prompt", prompt);
     }
 
     let url = format!(
