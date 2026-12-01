@@ -17,10 +17,119 @@ on:
 permissions:
   contents: write
 
+# One release run per tag at a time, so two runs can't each create a draft.
+# Build-only dispatches (no tag) share one group per ref instead.
+concurrency:
+  group: release-${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  # Creates the draft release exactly once, before the build matrix starts.
+  # tauri-action@v0 looks for a draft with the tag and creates one if it finds
+  # none; that check-then-create is not atomic and GitHub allows several drafts
+  # with the same tag_name, so parallel matrix legs can each create a draft and
+  # strand assets (tauri-apps/tauri-action#914). Every leg uploads to this id.
+  create-release:
+    runs-on: ubuntu-latest
+    if: github.ref_type == 'tag' || github.event.inputs.tag != ''
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Create or reuse draft release
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
+          # Only tested for non-empty (selects the release-notes wording).
+          # Never printed.
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+
+          # Release notes. The macOS bullet follows the signing mode that the
+          # build legs will use (see "Configure Apple signing (optional)").
+          if [ -n "${APPLE_CERTIFICATE:-}" ] && [ -n "${APPLE_API_KEY:-}" ] \
+            && [ -n "${APPLE_API_ISSUER:-}" ] && [ -n "${APPLE_API_KEY_P8:-}" ]; then
+            macos_bullet="$(cat <<'EOF'
+          - **macOS** — `.dmg` (universal: Apple Silicon + Intel), signed and notarized by Apple. Open the `.dmg` and drag Murmur to Applications.
+          EOF
+          )"
+          else
+            macos_bullet="$(cat <<'EOF'
+          - **macOS** — `.dmg` (universal: Apple Silicon + Intel). Not notarized, so macOS blocks it on first open. Easiest install — one-liner that handles Gatekeeper for you:
+            ```
+            curl -fsSL https://raw.githubusercontent.com/kurenn/murmur/main/scripts/install-macos.sh | bash
+            ```
+            Or install the `.dmg` and allow it once via **System Settings → Privacy & Security → Open Anyway** (or `xattr -dr com.apple.quarantine /Applications/Murmur.app`). On macOS 15+ right-click → Open no longer works.
+          EOF
+          )"
+          fi
+
+          body="$(cat <<EOF
+          Local, on-device voice-to-text. Download the installer for your OS below.
+
+          ${macos_bullet}
+          - **Windows** — \`.msi\` or \`.exe\`. Requires WebView2 (preinstalled on Windows 10/11).
+          - **Linux** — \`.AppImage\` (portable) or \`.deb\`.
+
+          Whisper models download on first use; \`base\` is the default.
+          EOF
+          )"
+
+          # Existing releases for this tag: "<id>\t<draft>" per line.
+          matches="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            | jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag) | [.id, .draft] | @tsv')"
+          count=0
+          if [ -n "$matches" ]; then
+            count="$(printf '%s\n' "$matches" | wc -l | tr -d ' ')"
+          fi
+
+          if [ "$count" -eq 0 ]; then
+            release_id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="Murmur $TAG" \
+              -F draft=true \
+              -F prerelease=false \
+              -f body="$body" \
+              --jq .id)"
+            echo "Created draft release $release_id for $TAG"
+          elif [ "$count" -eq 1 ]; then
+            release_id="$(printf '%s' "$matches" | cut -f1)"
+            is_draft="$(printf '%s' "$matches" | cut -f2)"
+            if [ "$is_draft" = true ]; then
+              # Refresh the notes so they match the current signing mode.
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+                -f body="$body" --jq .id >/dev/null
+              echo "Reusing draft release $release_id for $TAG"
+            else
+              echo "::warning::Release $release_id for $TAG is already public; assets will be updated in place."
+            fi
+          else
+            ids="$(printf '%s\n' "$matches" | cut -f1 | paste -sd, -)"
+            echo "::error::Found $count releases for tag $TAG (ids: $ids). Delete the duplicates and re-run."
+            exit 1
+          fi
+
+          {
+            echo "release_id=$release_id"
+            echo "tag=$TAG"
+          } >> "$GITHUB_OUTPUT"
+
   build:
+    needs: create-release
+    # Build-only dispatches skip create-release; they must still build.
+    # !cancelled(), not always(): always() keeps running legs alive on Cancel.
+    if: ${{ !cancelled() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
     # Empty => tauri-action only builds (no release). A tag push (or a dispatch
-    # with a tag) publishes/updates the matching GitHub Release.
+    # with a tag) uploads into the release made by `create-release`.
     env:
       RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || github.event.inputs.tag }}
     strategy:
@@ -80,6 +189,98 @@ jobs:
         with:
           workspaces: src-tauri
 
+      # Developer ID signing + notarization is opt-in by secret. The Tauri
+      # bundler treats APPLE_* variables that are SET BUT EMPTY as present (and
+      # then fails), and `${{ secrets.MISSING }}` expands to an empty string. So
+      # the secrets are read here and only exported to later steps (through
+      # GITHUB_ENV) when they are non-empty. With none configured the release
+      # keeps the ad-hoc signature from `bundle.macOS.signingIdentity: "-"`.
+      - name: Configure Apple signing (optional)
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+
+          # Append NAME=value to GITHUB_ENV using the multi-line-safe heredoc
+          # form with a random delimiter. Never echoes the value.
+          export_env() {
+            local name="$1" value="$2" delim
+            delim="EOF_$(openssl rand -hex 8)"
+            {
+              printf '%s<<%s\n' "$name" "$delim"
+              printf '%s\n' "$value"
+              printf '%s\n' "$delim"
+            } >> "$GITHUB_ENV"
+          }
+
+          # --- Code signing: all three or none ---
+          sign_missing=()
+          sign_set=0
+          for n in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do
+            if [ -n "${!n:-}" ]; then
+              sign_set=$((sign_set + 1))
+            else
+              sign_missing+=("$n")
+            fi
+          done
+
+          signing=adhoc
+          if [ "$sign_set" -eq 3 ]; then
+            export_env APPLE_CERTIFICATE "$APPLE_CERTIFICATE"
+            export_env APPLE_CERTIFICATE_PASSWORD "$APPLE_CERTIFICATE_PASSWORD"
+            export_env APPLE_SIGNING_IDENTITY "$APPLE_SIGNING_IDENTITY"
+            signing=devid
+            echo "Developer ID signing: on"
+          elif [ "$sign_set" -gt 0 ]; then
+            echo "::error::Partial Apple signing configuration. Missing secrets: ${sign_missing[*]}"
+            exit 1
+          else
+            echo "Developer ID signing: off (ad-hoc)"
+          fi
+
+          # --- Notarization: only with signing on, and all three or none ---
+          notarized=no
+          if [ "$signing" = devid ]; then
+            notary_missing=()
+            notary_set=0
+            for n in APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_P8; do
+              if [ -n "${!n:-}" ]; then
+                notary_set=$((notary_set + 1))
+              else
+                notary_missing+=("$n")
+              fi
+            done
+
+            if [ "$notary_set" -eq 3 ]; then
+              umask 077
+              key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+              printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
+              export_env APPLE_API_KEY "$APPLE_API_KEY"
+              export_env APPLE_API_ISSUER "$APPLE_API_ISSUER"
+              export_env APPLE_API_KEY_PATH "$key_path"
+              notarized=yes
+              echo "Notarization: on"
+            elif [ "$notary_set" -gt 0 ]; then
+              echo "::error::Partial notarization configuration. Missing secrets: ${notary_missing[*]}"
+              exit 1
+            else
+              echo "Notarization: off"
+            fi
+          else
+            echo "Notarization: off"
+          fi
+
+          # Mode flags for the verify step.
+          export_env MURMUR_SIGNING "$signing"
+          export_env MURMUR_NOTARIZED "$notarized"
+
       - name: Build (and release on tag)
         uses: tauri-apps/tauri-action@v0
         env:
@@ -89,22 +290,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          # The draft release (name, notes, draft state) is created once by the
+          # `create-release` job and every leg uploads into it by id. A single
+          # creator avoids tauri-action's check-then-create race, which can make
+          # duplicate drafts and strand assets (tauri-apps/tauri-action#914).
+          # tagName is still needed so latest.json URLs use /download/<tag>/.
+          # The `publish` job makes the release public after every leg verified.
+          # With no tag, releaseId is empty and tauri-action only builds.
+          releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ env.RELEASE_TAG }}
-          releaseName: Murmur ${{ env.RELEASE_TAG }}
-          releaseBody: |
-            Local, on-device voice-to-text. Download the installer for your OS below.
-
-            - **macOS** — `.dmg` (universal: Apple Silicon + Intel). Not notarized, so macOS blocks it on first open. Easiest install — one-liner that handles Gatekeeper for you:
-              ```
-              curl -fsSL https://raw.githubusercontent.com/kurenn/murmur/main/scripts/install-macos.sh | bash
-              ```
-              Or install the `.dmg` and allow it once via **System Settings → Privacy & Security → Open Anyway** (or `xattr -dr com.apple.quarantine /Applications/Murmur.app`). On macOS 15+ right-click → Open no longer works.
-            - **Windows** — `.msi` or `.exe`. Requires WebView2 (preinstalled on Windows 10/11).
-            - **Linux** — `.AppImage` (portable) or `.deb`.
-
-            Whisper models download on first use; `large-v3` is the default.
-          releaseDraft: false
-          prerelease: false
           args: ${{ matrix.args }}
 
       - name: Verify macOS signature + mic entitlement
@@ -127,6 +321,79 @@ jobs:
             exit 1
           fi
 
+          # Signing mode set by "Configure Apple signing (optional)".
+          signing="${MURMUR_SIGNING:-adhoc}"
+          notarized="${MURMUR_NOTARIZED:-no}"
+
+          if [ "$signing" = devid ]; then
+            # Capture first: `grep -q` on a pipe can SIGPIPE codesign under pipefail.
+            sig_info="$(codesign -dv --verbose=2 "$app" 2>&1)"
+            echo "$sig_info"
+            if ! grep -q 'Authority=Developer ID Application' <<<"$sig_info"; then
+              echo "::error::$app is not signed by a Developer ID Application authority"
+              exit 1
+            fi
+            if grep -q 'Signature=adhoc' <<<"$sig_info"; then
+              echo "::error::$app has an ad-hoc signature but Developer ID signing was requested"
+              exit 1
+            fi
+          fi
+
+          if [ "$notarized" = yes ]; then
+            xcrun stapler validate "$app"
+            spctl -a -vv -t exec "$app"
+          fi
+
+          echo "Verified: signing=$signing, notarized=$notarized"
+
+      # The bundler codesigns the DMG but never notarizes or staples it
+      # (tauri-bundler dmg/mod.rs), and Gatekeeper assesses the downloaded DMG.
+      # The bundler already signed it, so no extra codesign here.
+      - name: Notarize + staple DMG
+        if: matrix.platform == 'macos-latest' && env.MURMUR_NOTARIZED == 'yes'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg)
+          if [ "${#dmgs[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one DMG, found ${#dmgs[@]}: ${dmgs[*]:-none}"
+            exit 1
+          fi
+          dmg="${dmgs[0]}"
+
+          xcrun notarytool submit "$dmg" \
+            --key "$APPLE_API_KEY_PATH" \
+            --key-id "$APPLE_API_KEY" \
+            --issuer "$APPLE_API_ISSUER" \
+            --wait
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl -a -vv -t open --context context:primary-signature "$dmg"
+
+          # tauri-action already attached the unstapled DMG to the release;
+          # replace it with the notarized, stapled one.
+          if [ -n "${RELEASE_TAG:-}" ]; then
+            name="$(basename "$dmg")"
+            # Delete the existing asset with this name, if any, then upload to
+            # the exact release id (no tag lookup, so no duplicate-draft risk).
+            old_ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" \
+              | jq -r --arg name "$name" '.[] | select(.name == $name) | .id')"
+            for asset_id in $old_ids; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
+            done
+            # The name is interpolated into the URL unescaped; that is safe
+            # because the bundler names the DMG Murmur_<ver>_universal.dmg.
+            curl --fail-with-body -sS -X POST \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary @"$dmg" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$name"
+          fi
+
       - name: Upload bundles as build artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -137,3 +404,30 @@ jobs:
           path: |
             src-tauri/target/release/bundle/**
             src-tauri/target/*/release/bundle/**
+
+      - name: Remove notarization API key
+        if: always() && matrix.platform == 'macos-latest'
+        shell: bash
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+
+  # Publishes the draft release only after every build leg succeeded and
+  # verified. If any leg fails, `needs` blocks this job and the release stays a
+  # draft. That is intended: tauri-macos-sign ignores stapler failures, so a
+  # public release must not exist before verification.
+  publish:
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    if: github.ref_type == 'tag' || github.event.inputs.tag != ''
+    permissions:
+      contents: write
+    steps:
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          TAG: ${{ needs.create-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # If the release was already public this only refreshes make_latest.
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -f make_latest=true -f tag_name="$TAG" --jq .html_url
