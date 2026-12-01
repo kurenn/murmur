@@ -64,6 +64,39 @@ describe("Home", () => {
   });
 });
 
+describe("Trigger copy follows the effective trigger", () => {
+  const MAC_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15";
+  const WIN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
+
+  it("Home tells macOS users with the default config to hold fn", async () => {
+    const spy = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(MAC_UA);
+    try {
+      mockBackend({});
+      render(<Dashboard initialView="home" userName="x" />);
+      expect(await screen.findByText(/\(Globe\) key anywhere to turn speech into text/)).toBeInTheDocument();
+      expect(screen.getByText("fn")).toBeInTheDocument();
+      expect(screen.queryByText("⌥ Space")).not.toBeInTheDocument();
+      expect(screen.getByText(/Hold the fn \(Globe\) key anywhere and start talking/)).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("Settings shows the hotkey editor and no Fn key option off macOS", async () => {
+    const spy = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(WIN_UA);
+    try {
+      mockBackend({});
+      render(<Dashboard initialView="settings" userName="x" />);
+      expect(await screen.findByText("Dictation hotkey")).toBeInTheDocument();
+      expect(screen.queryByText("Fn key")).not.toBeInTheDocument();
+      expect(screen.queryByText("Custom shortcut")).not.toBeInTheDocument();
+      expect(screen.queryByText(/\(Globe\) key to dictate/)).not.toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe("Settings Field (regression: per-keystroke save freeze)", () => {
   it("only persists on blur, not on each keystroke", async () => {
     const user = userEvent.setup();

@@ -43,17 +43,24 @@ fn lang_code(name: &str) -> Option<String> {
 fn start_dictation(app: &AppHandle) {
     // macOS: never open the cpal input stream without mic access — building it
     // re-triggers the system prompt repeatedly while the decision is pending.
-    // Request once via AVFoundation and bail; the next press captures.
+    // Request once via AVFoundation if undecided; otherwise direct users to Settings.
     #[cfg(target_os = "macos")]
     {
-        let authed = mic::authorized();
+        let status = mic::status();
         if std::env::var_os("MURMUR_DEBUG").is_some() {
-            eprintln!("[mic] start_dictation: mic::authorized()={authed}");
+            eprintln!("[mic] start_dictation: status={status:?}");
         }
-        if !authed {
-            mic::request();
-            emit_error(app, "Microphone access needed — allow it, then press your trigger again.");
-            return;
+        match status {
+            mic::MicStatus::NotDetermined => {
+                mic::request();
+                emit_error(app, "Microphone access needed — allow it, then press your trigger again.");
+                return;
+            }
+            mic::MicStatus::Denied | mic::MicStatus::Restricted => {
+                emit_error(app, "Microphone access is off — turn on Murmur in System Settings → Privacy & Security → Microphone.");
+                return;
+            }
+            mic::MicStatus::Authorized => {}
         }
     }
     let st = app.state::<AppState>();
@@ -407,6 +414,29 @@ fn microphone_trusted() -> bool {
 }
 
 #[tauri::command]
+fn microphone_status() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        match mic::status() {
+            mic::MicStatus::Authorized => "authorized",
+            mic::MicStatus::Denied => "denied",
+            mic::MicStatus::Restricted => "restricted",
+            mic::MicStatus::NotDetermined => "notDetermined",
+        }.into()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "authorized".into()
+    }
+}
+
+#[tauri::command]
+fn open_microphone_settings() {
+    #[cfg(target_os = "macos")]
+    mic::open_settings();
+}
+
+#[tauri::command]
 fn accessibility_trusted() -> bool {
     inject::accessibility_trusted()
 }
@@ -561,6 +591,8 @@ pub fn run() {
             copy_text,
             request_microphone,
             microphone_trusted,
+            microphone_status,
+            open_microphone_settings,
             health_check_remote,
             accessibility_trusted,
             request_accessibility,
@@ -614,6 +646,17 @@ pub fn run() {
 
             // Overlay: click-through (never steals focus) + sized/frosted per shape.
             if let Some(overlay) = app.get_webview_window("overlay") {
+                // On Linux/GTK, set_ignore_cursor_events panics if the window has
+                // never been realized (its GDK window is None). The overlay starts
+                // hidden, so briefly show it to realize the GDK window, then hide it
+                // again. macOS/Windows realize lazily and don't need this.
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = overlay.show();
+                    let _ = overlay.set_ignore_cursor_events(true);
+                    let _ = overlay.hide();
+                }
+                #[cfg(not(target_os = "linux"))]
                 let _ = overlay.set_ignore_cursor_events(true);
             }
             configure_overlay(app.handle(), &cfg.overlay_shape);

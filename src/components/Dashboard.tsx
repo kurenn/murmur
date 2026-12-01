@@ -5,7 +5,7 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Icons, type IconName } from "../design-system/icons";
 import { Waveform } from "../design-system/primitives";
-import { getConfig, isTauri, setConfig, type AppConfig } from "../state/config";
+import { CONFIG_DEFAULTS, KEY_GLYPH, getConfig, isMacPlatform, isTauri, setConfig, triggerLabel, type AppConfig } from "../state/config";
 import { appVersion, checkForUpdate, type PendingUpdate } from "../state/updater";
 
 const TRAFFIC = ["#e06c5a", "#e3b341", "#5bb574"];
@@ -308,6 +308,7 @@ function Home({ userName }: { userName: string }) {
   const [needsModel, setNeedsModel] = useState<string | null>(null);
   const [dlProgress, setDlProgress] = useState<number | null>(null);
   const [query, setQuery] = useState("");
+  const [trigger, setTrigger] = useState(() => triggerLabel(CONFIG_DEFAULTS));
 
   useEffect(() => {
     if (!isTauri) return;
@@ -325,6 +326,7 @@ function Home({ userName }: { userName: string }) {
       const { listen } = await import("@tauri-apps/api/event");
       setEntries(await invoke<HistoryEntry[]>("get_history"));
       const cfg = await getConfig();
+      setTrigger(triggerLabel(cfg));
       if (!(await invoke<boolean>("model_downloaded", { model: cfg.model }))) setNeedsModel(cfg.model);
       await refreshAccess();
       // A finished dictation appends to history on disk and emits "done" — pull
@@ -405,7 +407,15 @@ function Home({ userName }: { userName: string }) {
             </>
           ) : (
             <>
-              Hold <b style={{ color: "var(--ink-soft)", fontWeight: 600 }}>⌥ Space</b> anywhere to turn speech into text.
+              {trigger === "fn" ? (
+                <>
+                  Hold the <b style={{ color: "var(--ink-soft)", fontWeight: 600 }}>fn</b> (Globe) key anywhere to turn speech into text.
+                </>
+              ) : (
+                <>
+                  Hold <b style={{ color: "var(--ink-soft)", fontWeight: 600 }}>{trigger}</b> anywhere to turn speech into text.
+                </>
+              )}
             </>
           )}
         </div>
@@ -445,7 +455,7 @@ function Home({ userName }: { userName: string }) {
               {q ? "No matching transcripts" : "No dictations yet"}
             </div>
             <div style={{ fontSize: 12.5, color: "var(--ink-faint)", maxWidth: 280 }}>
-              {q ? `Nothing matches “${query.trim()}”. Try a different search.` : "Hold ⌥ Space anywhere and start talking — your transcripts will appear here."}
+              {q ? `Nothing matches “${query.trim()}”. Try a different search.` : `Hold ${trigger === "fn" ? "the fn (Globe) key" : trigger} anywhere and start talking — your transcripts will appear here.`}
             </div>
           </div>
         ) : (
@@ -579,18 +589,6 @@ function ModelRow({
     </button>
   );
 }
-
-const KEY_GLYPH: Record<string, string> = {
-  alt: "⌥",
-  option: "⌥",
-  cmd: "⌘",
-  command: "⌘",
-  super: "⌘",
-  meta: "⌘",
-  ctrl: "⌃",
-  control: "⌃",
-  shift: "⇧",
-};
 
 /** Map a KeyboardEvent.code to a Tauri accelerator key token (or null if it's
  * not a usable main key). */
@@ -1055,15 +1053,17 @@ function Settings() {
 
           <Card title="Activation" icon="keyboard">
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-              <div>
-                <div style={{ fontSize: 12, color: "var(--ink-faint)", marginBottom: 8 }}>Trigger</div>
-                <Seg
-                  options={["Fn key", "Custom shortcut"]}
-                  value={cfg.triggerKey === "Hotkey" ? "Custom shortcut" : "Fn key"}
-                  onChange={(v) => save({ triggerKey: v === "Custom shortcut" ? "Hotkey" : "Fn" })}
-                />
-              </div>
-              {cfg.triggerKey === "Hotkey" ? (
+              {isMacPlatform() && (
+                <div>
+                  <div style={{ fontSize: 12, color: "var(--ink-faint)", marginBottom: 8 }}>Trigger</div>
+                  <Seg
+                    options={["Fn key", "Custom shortcut"]}
+                    value={cfg.triggerKey === "Hotkey" ? "Custom shortcut" : "Fn key"}
+                    onChange={(v) => save({ triggerKey: v === "Custom shortcut" ? "Hotkey" : "Fn" })}
+                  />
+                </div>
+              )}
+              {!isMacPlatform() || cfg.triggerKey === "Hotkey" ? (
                 <div>
                   <div style={{ fontSize: 12, color: "var(--ink-faint)", marginBottom: 8 }}>Dictation hotkey</div>
                   <Hotkey accelerator={cfg.hotkey} onRebind={(a) => save({ hotkey: a })} />
