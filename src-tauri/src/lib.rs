@@ -134,21 +134,22 @@ fn stop_dictation(app: &AppHandle) {
         let language = st.language.lock().unwrap().clone();
         let auto_detect = st.auto_detect_language.load(Ordering::Relaxed);
         let lang: Option<String> = if auto_detect { None } else { lang_code(&language) };
+        let dictionary = st.dictionary.lock().unwrap().clone();
 
         // Remote server if enabled, else local Whisper. A remote failure (server
         // down, bad URL) falls back to local so dictation still works offline.
         let transcribed = if remote.enabled {
             match tauri::async_runtime::block_on(transcribe::transcribe_remote(
-                &remote, &audio_16k, lang.as_deref(),
+                &remote, &audio_16k, lang.as_deref(), &dictionary,
             )) {
                 Ok(t) => Ok(t),
                 Err(e) => {
                     eprintln!("[transcribe] remote failed ({e}); falling back to local");
-                    st.whisper.transcribe(&app, &model, &audio_16k, lang.as_deref(), use_gpu)
+                    st.whisper.transcribe(&app, &model, &audio_16k, lang.as_deref(), &dictionary, use_gpu)
                 }
             }
         } else {
-            st.whisper.transcribe(&app, &model, &audio_16k, lang.as_deref(), use_gpu)
+            st.whisper.transcribe(&app, &model, &audio_16k, lang.as_deref(), &dictionary, use_gpu)
         };
 
         match transcribed {
@@ -254,6 +255,7 @@ fn set_config(app: AppHandle, config: config::Config) -> Result<(), String> {
     *st.mic_device.lock().unwrap() = config.mic_device.clone();
     *st.trigger_mode.lock().unwrap() = TriggerMode::from_label(&config.trigger_mode);
     *st.language.lock().unwrap() = config.language.clone();
+    *st.dictionary.lock().unwrap() = config.dictionary.clone();
     st.auto_detect_language
         .store(config.auto_detect_language, Ordering::Relaxed);
     apply_trigger_key(&app, &config.trigger_key, &config.hotkey, true);
@@ -613,6 +615,7 @@ pub fn run() {
                 *st.trigger_mode.lock().unwrap() = TriggerMode::from_label(&cfg.trigger_mode);
                 *st.overlay_shape.lock().unwrap() = cfg.overlay_shape.clone();
                 *st.language.lock().unwrap() = cfg.language.clone();
+                *st.dictionary.lock().unwrap() = cfg.dictionary.clone();
                 st.auto_detect_language
                     .store(cfg.auto_detect_language, Ordering::Relaxed);
 

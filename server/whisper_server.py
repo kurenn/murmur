@@ -50,6 +50,8 @@ async def transcriptions(
     # whatever model it loaded at startup (WHISPER_MODEL).
     model: str = Form(default="whisper-1"),
     language: str | None = Form(default=None),
+    # OpenAI's vocabulary hint; the app sends the user's custom dictionary here.
+    prompt: str | None = Form(default=None),
     response_format: str = Form(default="json"),
 ):
     suffix = os.path.splitext(file.filename or "audio.wav")[1] or ".wav"
@@ -60,6 +62,7 @@ async def transcriptions(
         result = WHISPER.transcribe(
             path,
             language=None if not language or language == "auto" else language,
+            initial_prompt=prompt or None,
             # fp16 only helps on GPU; force off so CPU runs don't warn.
             fp16=bool(DEVICE and DEVICE.startswith("cuda")),
         )

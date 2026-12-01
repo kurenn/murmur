@@ -92,6 +92,9 @@ pub struct AppState {
     pub language: Mutex<String>,
     /// When true, pass no language hint to Whisper so it auto-detects per utterance.
     pub auto_detect_language: AtomicBool,
+    /// User-supplied vocabulary fed to Whisper as an initial prompt, biasing
+    /// the decoder toward names and jargon it would otherwise mis-transcribe.
+    pub dictionary: Mutex<Vec<String>>,
 }
 
 impl Default for AppState {
@@ -115,6 +118,7 @@ impl Default for AppState {
             overlay_shape: Mutex::new("pill".to_string()),
             language: Mutex::new("English".to_string()),
             auto_detect_language: AtomicBool::new(true),
+            dictionary: Mutex::new(Vec::new()),
         }
     }
 }

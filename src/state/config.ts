@@ -34,6 +34,8 @@ export interface AppConfig {
   autoDetectLanguage: boolean;
   language: string;
   micDevice: string;
+  /** Vocabulary biased into transcription — names, jargon, product names. */
+  dictionary: string[];
   /** Opaque to the UI for now (no auto-edit provider screen yet) — round-tripped verbatim. */
   polish: Record<string, unknown>;
   /** Remote transcription server; off → fully local. */
@@ -53,6 +55,7 @@ export const CONFIG_DEFAULTS: AppConfig = {
   autoDetectLanguage: true,
   language: "English",
   micDevice: "default",
+  dictionary: [],
   polish: {
     mode: "auto",
     ollama_endpoint: "http://localhost:11434",
