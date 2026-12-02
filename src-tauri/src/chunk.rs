@@ -50,8 +50,6 @@ pub const MIN_TAIL_SAMPLES: usize = 5 * SAMPLE_RATE;
 /// Because `start + 800 <= hi <= len - 80 000`, at least `400 + 80 000 = 80 400` samples follow
 /// the cut, so the final chunk of a multi-chunk input is at least 80 400 samples (5.025 s).
 /// A trailing silence shorter than 5 s is therefore never a cut candidate.
-// U2 wires this into `WhisperEngine::transcribe`; until then nothing in production calls it.
-#[allow(dead_code)]
 pub fn chunk_ranges(audio: &[f32]) -> Vec<Range<usize>> {
     let len = audio.len();
     if len == 0 {
@@ -91,8 +89,6 @@ pub fn chunk_ranges(audio: &[f32]) -> Vec<Range<usize>> {
 ///
 /// Each returned text is trimmed; empty ones are skipped; the rest are joined with single
 /// spaces. Stops at the first `Err` and returns it without calling `decode` again.
-// U2 wires this into `WhisperEngine::transcribe`; until then nothing in production calls it.
-#[allow(dead_code)]
 pub fn decode_chunks<E>(
     audio: &[f32],
     mut decode: impl FnMut(usize, &[f32]) -> Result<String, E>,

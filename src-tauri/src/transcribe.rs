@@ -4,7 +4,10 @@
 // runs inference on the resampled 16kHz mono audio. Models are ggml `.bin` files
 // downloaded from the official whisper.cpp Hugging Face mirror into
 // app_data_dir/models/. Audio never leaves the device — inference is fully local.
+// Chunking resets rolling text context between application chunks; it does not prevent
+// repetition inside one ≤30 s window or reset all decoder state.
 
+use crate::chunk;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -156,24 +159,45 @@ impl WhisperEngine {
         }
 
         let mut state = ctx.create_state().map_err(|e| format!("create state: {e}"))?;
-        let mut text = decode(&mut state, params, audio_16k)?;
-
-        // #19: a dictionary prompt can make the decode collapse to a fragment
-        // (",", "Well,") on normal speech. Retry once without the prompt and
-        // keep the longer text. Costs one extra decode, only on a prompted take
-        // that came back near-empty (silent takes with a dictionary pay it too).
-        if !vocab.is_empty() && looks_collapsed(&text, audio_16k.len()) {
-            let retry = decode(&mut state, plain, audio_16k)?;
-            let use_retry = prefer_retry(&text, &retry);
-            eprintln!(
-                "[transcribe] prompted decode collapsed ({} words); unprompted retry {}",
-                word_count(&text),
-                if use_retry { "used" } else { "not used" }
-            );
-            if use_retry {
-                text = retry;
+        let mut detected: Option<&'static str> = None;
+        let text = chunk::decode_chunks(audio_16k, |i, chunk| {
+            let mut p = params.clone();
+            let mut q = plain.clone();
+            if i > 0 {
+                // Language is detected once, on chunk 0 (<=30 s), and forced on every later chunk so a
+                // quiet tail cannot flip it. `None` (unknown id) keeps per-call auto-detect, today's
+                // behaviour. On .en models the id does not affect decoding (whisper.cpp skips the
+                // language token for non-multilingual models). `set_language` on the clones leaks up
+                // to two small CStrings per chunk >= 1, the same as today's per-dictation setters; the
+                // &'static str comes from whisper.cpp's static language table.
+                if let Some(l) = detected {
+                    p.set_language(Some(l));
+                    q.set_language(Some(l));
+                }
             }
-        }
+            let mut t = decode(&mut state, p, chunk)?;
+            if i == 0 && language.is_none() {
+                detected = whisper_rs::get_lang_str(state.full_lang_id_from_state());
+            }
+
+            // #19: a dictionary prompt can make the decode collapse to a fragment
+            // (",", "Well,") on normal speech. Retry once without the prompt and
+            // keep the longer text. Costs one extra decode, only on a prompted chunk
+            // that came back near-empty (silent chunks with a dictionary pay it too).
+            if !vocab.is_empty() && looks_collapsed(&t, chunk.len()) {
+                let r = decode(&mut state, q, chunk)?;
+                let use_retry = prefer_retry(&t, &r);
+                eprintln!(
+                    "[transcribe] chunk {i} prompted decode collapsed ({} words); unprompted retry {}",
+                    word_count(&t),
+                    if use_retry { "used" } else { "not used" }
+                );
+                if use_retry {
+                    t = r;
+                }
+            }
+            Ok::<String, String>(t)
+        })?;
         Ok(text.trim().to_string())
     }
 }
