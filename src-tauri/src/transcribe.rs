@@ -13,7 +13,9 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use tauri::{AppHandle, Emitter, Manager};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
 const HF_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
@@ -148,26 +150,73 @@ impl WhisperEngine {
         // tokens seen in the initial prompt more heavily, which is the same
         // mechanism the OpenAI API exposes as `prompt` for domain terms.
         let vocab = build_initial_prompt(dictionary);
+        let plain = params.clone();
         if !vocab.is_empty() {
             params.set_initial_prompt(&vocab);
         }
 
         let mut state = ctx.create_state().map_err(|e| format!("create state: {e}"))?;
-        state
-            .full(params, audio_16k)
-            .map_err(|e| format!("inference: {e}"))?;
+        let mut text = decode(&mut state, params, audio_16k)?;
 
-        let n = state.full_n_segments();
-        let mut text = String::new();
-        for i in 0..n {
-            if let Some(seg) = state.get_segment(i) {
-                if let Ok(s) = seg.to_str_lossy() {
-                    text.push_str(&s);
-                }
+        // #19: a dictionary prompt can make the decode collapse to a fragment
+        // (",", "Well,") on normal speech. Retry once without the prompt and
+        // keep the longer text. Costs one extra decode, only on a prompted take
+        // that came back near-empty (silent takes with a dictionary pay it too).
+        if !vocab.is_empty() && looks_collapsed(&text, audio_16k.len()) {
+            let retry = decode(&mut state, plain, audio_16k)?;
+            let use_retry = prefer_retry(&text, &retry);
+            eprintln!(
+                "[transcribe] prompted decode collapsed ({} words); unprompted retry {}",
+                word_count(&text),
+                if use_retry { "used" } else { "not used" }
+            );
+            if use_retry {
+                text = retry;
             }
         }
         Ok(text.trim().to_string())
     }
+}
+
+/// Run one whisper decode on `state` and join the segment text (untrimmed).
+/// whisper.cpp resets results on every `full` call, so a state can be reused.
+fn decode(
+    state: &mut WhisperState,
+    params: FullParams<'_, '_>,
+    audio_16k: &[f32],
+) -> Result<String, String> {
+    state
+        .full(params, audio_16k)
+        .map_err(|e| format!("inference: {e}"))?;
+
+    let n = state.full_n_segments();
+    let mut text = String::new();
+    for i in 0..n {
+        if let Some(seg) = state.get_segment(i) {
+            if let Ok(s) = seg.to_str_lossy() {
+                text.push_str(&s);
+            }
+        }
+    }
+    Ok(text)
+}
+
+/// Whitespace-separated tokens of the trimmed text.
+fn word_count(s: &str) -> usize {
+    s.trim().split_whitespace().count()
+}
+
+/// True when a decode has fewer than 0.5 words per second of audio, i.e. it
+/// collapsed to a fragment. `n_samples` is the 16 kHz sample count.
+fn looks_collapsed(text: &str, n_samples: usize) -> bool {
+    let secs = n_samples as f32 / 16000.0;
+    (word_count(text) as f32) < 0.5 * secs
+}
+
+/// Keep the unprompted retry only when it has strictly more words; on a tie the
+/// prompted text wins because it carries the dictionary spellings.
+fn prefer_retry(prompted: &str, plain: &str) -> bool {
+    word_count(plain) > word_count(prompted)
 }
 
 impl Default for WhisperEngine {
@@ -508,5 +557,43 @@ mod tests {
         // from a user-editable settings field.
         let d = vec!["Me\0tis".into()];
         assert_eq!(build_initial_prompt(&d), "Metis");
+    }
+
+    fn words(n: usize) -> String {
+        vec!["word"; n].join(" ")
+    }
+
+    #[test]
+    fn word_count_splits_on_whitespace() {
+        assert_eq!(word_count(""), 0);
+        assert_eq!(word_count("  "), 0);
+        assert_eq!(word_count(","), 1);
+        assert_eq!(word_count("  a  b\tc\n"), 3);
+    }
+
+    #[test]
+    fn collapsed_threshold_on_25s() {
+        // 25 s -> threshold 12.5 words.
+        assert!(looks_collapsed(&words(12), 400_000));
+        assert!(!looks_collapsed(&words(13), 400_000));
+        assert!(looks_collapsed(",", 400_000));
+    }
+
+    #[test]
+    fn short_take_is_not_collapsed() {
+        // 2 s -> threshold 1.0; one word meets it.
+        assert!(!looks_collapsed("Yes.", 32_000));
+    }
+
+    #[test]
+    fn empty_text_is_collapsed() {
+        assert!(looks_collapsed("", 16_000));
+    }
+
+    #[test]
+    fn prefer_retry_only_on_strictly_more_words() {
+        assert!(!prefer_retry("one two", "three four")); // tie keeps prompted
+        assert!(prefer_retry("Well,", "one two three"));
+        assert!(!prefer_retry("one two three", "Well,"));
     }
 }
