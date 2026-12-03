@@ -1,4 +1,5 @@
 mod audio;
+mod chunk;
 mod config;
 #[cfg(target_os = "macos")]
 mod fnkey;
