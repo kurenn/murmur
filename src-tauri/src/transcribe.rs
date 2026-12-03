@@ -6,6 +6,12 @@
 // app_data_dir/models/. Audio never leaves the device — inference is fully local.
 // Chunking resets rolling text context between application chunks; it does not prevent
 // repetition inside one ≤30 s window or reset all decoder state.
+// The dictionary prompt conditions the first chunk only. This approximates main's effective scope,
+// not an exact equivalence: whisper.cpp keeps the prompt in its rolling context (at most 223 of a
+// 224-token budget, with decoded tokens appended), so it fades as text is decoded, roughly within
+// the first window on normal speech, but with no fixed guarantee (it can persist if little is
+// decoded). The #19 collapse retry therefore applies to chunk 0 only, and the D7 language forcing
+// applies to the plain decodes of chunks i > 0.
 
 use crate::chunk;
 use std::path::PathBuf;
@@ -161,31 +167,40 @@ impl WhisperEngine {
         let mut state = ctx.create_state().map_err(|e| format!("create state: {e}"))?;
         let mut detected: Option<&'static str> = None;
         let text = chunk::decode_chunks(audio_16k, |i, chunk| {
-            let mut p = params.clone();
-            let mut q = plain.clone();
             if i > 0 {
-                // Language is detected once, on chunk 0 (<=30 s), and forced on every later chunk so a
-                // quiet tail cannot flip it. `None` (unknown id) keeps per-call auto-detect, today's
-                // behaviour. On .en models the id does not affect decoding (whisper.cpp skips the
-                // language token for non-multilingual models). `set_language` on the clones leaks up
-                // to two small CStrings per chunk >= 1, the same as today's per-dictation setters; the
+                // The dictionary prompt conditions chunk 0 only, approximating main's effective scope
+                // (not exact): there the prompt sits in whisper.cpp's rolling context (<= 223 of 224
+                // tokens, decoded text appended), so it fades token-dependently, roughly within the
+                // first window, with no fixed guarantee. Prompting every chunk would apply it to the
+                // whole take. Later chunks decode with the plain template and no #19 retry (there is
+                // no prompted decode to retry).
+                //
+                // D7: language is detected once, on chunk 0 (<=30 s), and forced on every later chunk
+                // so a quiet tail cannot flip it. `None` (unknown id) keeps per-call auto-detect,
+                // today's behaviour. On .en models the id does not affect decoding (whisper.cpp skips
+                // the language token for non-multilingual models). `set_language` on the clone leaks
+                // one small CString per chunk >= 1, the same as today's per-dictation setters; the
                 // &'static str comes from whisper.cpp's static language table.
+                let mut q = plain.clone();
                 if let Some(l) = detected {
-                    p.set_language(Some(l));
                     q.set_language(Some(l));
                 }
+                return decode(&mut state, q, chunk);
             }
-            let mut t = decode(&mut state, p, chunk)?;
-            if i == 0 && language.is_none() {
+
+            // Chunk 0: the prompted template, exactly main's single-decode behaviour for a take of
+            // 30 s or less.
+            let mut t = decode(&mut state, params.clone(), chunk)?;
+            if language.is_none() {
                 detected = whisper_rs::get_lang_str(state.full_lang_id_from_state());
             }
 
             // #19: a dictionary prompt can make the decode collapse to a fragment
             // (",", "Well,") on normal speech. Retry once without the prompt and
-            // keep the longer text. Costs one extra decode, only on a prompted chunk
-            // that came back near-empty (silent chunks with a dictionary pay it too).
+            // keep the longer text. Costs one extra decode, only on the prompted chunk 0
+            // when it came back near-empty (a silent take with a dictionary pays it too).
             if !vocab.is_empty() && looks_collapsed(&t, chunk.len()) {
-                let r = decode(&mut state, q, chunk)?;
+                let r = decode(&mut state, plain.clone(), chunk)?;
                 let use_retry = prefer_retry(&t, &r);
                 eprintln!(
                     "[transcribe] chunk {i} prompted decode collapsed ({} words); unprompted retry {}",
